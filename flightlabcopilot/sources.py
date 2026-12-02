@@ -2,6 +2,8 @@
 
 Each source runs in its own thread and calls ``on_fix(Fix)`` for every
 position and ``on_status(str)`` when something worth telling the user happens.
+``on_packet()`` is called for every message received, position or not, so the
+app can tell a working radio link with no GPS position from a dead link.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ class Source(threading.Thread):
         super().__init__(daemon=True, name=f"source-{self.kind}")
         self.on_fix = on_fix
         self.on_status = on_status
+        self.on_packet = lambda: None   # the engine replaces this
         self.stop_event = threading.Event()
 
     def stop(self) -> None:
@@ -106,6 +109,7 @@ class SerialSource(Source):
                     line = gps.readline().strip()
                     if not line:
                         continue
+                    self.on_packet()
                     if not got_data:
                         got_data = True
                         self.on_status(f"Receiving from {self.port}")
@@ -174,6 +178,7 @@ class ReplaySource(Source):
             if self.stop_event.wait(max(0.0, due - time.time())):
                 return
             fx.received = time.time()
+            self.on_packet()
             self.on_fix(fx)
         self.on_status(f"Replay of {self.name} finished")
 
@@ -194,7 +199,9 @@ class SimSource(Source):
     GROUND_ALT = 1400.0  # m
 
     def __init__(self, on_fix, on_status, start_lat: float, start_lon: float, target, seed: int | None = None):
-        """``target()`` returns (lat, lon, height above start) of the active waypoint, or None."""
+        """``target()`` returns ``(waypoint, start_alt)``: the active waypoint as
+        (lat, lon, height above start), or None when the course is finished, and the
+        GPS altitude of the app's start point, or None if it has none yet."""
         super().__init__(on_fix, on_status)
         self.lat0, self.lon0 = start_lat, start_lon
         self.target = target
@@ -217,7 +224,7 @@ class SimSource(Source):
         while not self.stop_event.is_set():
             airborne = t > 3.0
             if airborne:
-                tgt = self.target()
+                tgt, start_alt = self.target()
                 if tgt is None:
                     # course finished: circle 60 m around the start point
                     ang = math.atan2(e, n) + 0.6
@@ -229,7 +236,10 @@ class SimSource(Source):
                 wx, wy = self.WIND
                 cross = wx * math.cos(math.radians(want_track)) - wy * math.sin(math.radians(want_track))
                 want_heading = want_track - math.degrees(math.asin(max(-1, min(1, cross / self.AIRSPEED))))
-                want_h = max(5.0, tgt[2])
+                # waypoint heights are above the app's start point, which need not be
+                # where the simulator took off (e.g. "Set start here" clicked in the air)
+                ground_to_start = (start_alt - self.GROUND_ALT) if start_alt is not None else 0.0
+                want_h = max(5.0, ground_to_start + tgt[2])
                 turn = nav.wrap180(want_heading - heading)
                 heading += max(-self.TURN_RATE * dt, min(self.TURN_RATE * dt, turn))
                 h += max(-self.CLIMB_RATE * dt, min(self.CLIMB_RATE * dt, want_h - h))
@@ -244,6 +254,7 @@ class SimSource(Source):
             lat, lon = nav.from_local(self.lat0, self.lon0, e + noise[0], n + noise[1])
             speed = math.hypot(ve, vn) + self.rng.gauss(0, 0.1)
             course = math.atan2(ve, vn) % (2 * math.pi) if speed > 0.5 else 0.0
+            self.on_packet()
             self.on_fix(Fix(time.time(), t, True, 11, lat, lon, self.GROUND_ALT + h + noise[2],
                             max(0.0, speed), course, 0.81))
             t += dt

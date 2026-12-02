@@ -71,17 +71,19 @@ function onState(s) {
 
 function handleEvent(ev) {
   if (ev.kind === "reached") { flash(`✓ ${ev.text.split(" (")[0].toUpperCase()}`); chime(); }
-  else if (ev.kind === "finished") { setTimeout(() => flash("COURSE COMPLETE"), 1800); }
+  else if (ev.kind === "finished") { setTimeout(() => flash("COURSE COMPLETE"), flashMs() + 200); }
   else if (ev.kind === "restart" || ev.kind === "clear") { trail = []; }
 }
 
 let flashTimer = null;
+const flashMs = () => 1000 * ((S && S.settings.flash_seconds) || 1.6);
 function flash(text) {
+  if (S && S.settings.flash_on_reach === false) return;
   const f = $("flash");
   f.textContent = text;
   f.classList.remove("hidden");
   clearTimeout(flashTimer);
-  flashTimer = setTimeout(() => f.classList.add("hidden"), 1600);
+  flashTimer = setTimeout(() => f.classList.add("hidden"), flashMs());
 }
 
 // ------------------------------------------------------------------ sound
@@ -141,9 +143,17 @@ function renderStatus() {
     const hd = g.hdop != null ? ` · HDOP ${g.hdop.toFixed(1)}` : "";
     const rate = g.rate ? ` · ${g.rate.toFixed(1)} Hz` : "";
     const cls = stale ? "bad" : g.hdop != null && g.hdop > 2 ? "warn" : "good";
-    setChip("chip-gps", `GPS ${g.sats} sats${hd}${rate}${stale ? ` · ${age.toFixed(0)} s old` : ""}`, cls);
+    const sm = S.settings.smoothing && S.settings.smoothing.enabled ? " · smoothed" : "";
+    setChip("chip-gps", `GPS ${g.sats} sats${hd}${rate}${sm}${stale ? ` · ${age.toFixed(0)} s old` : ""}`, cls);
   }
   setChip("chip-source", S.source.kind === "none" ? "No GPS source" : S.source.status, S.source.kind === "none" ? "warn" : "");
+  const rd = S.radio, src = sourceWord();
+  const radioAge = rd && rd.last != null ? Date.now() / 1000 - rd.last : null;
+  const radioLive = radioAge != null && radioAge <= RADIO_STALE;
+  if (S.source.kind === "none") $("chip-radio").className = "chip hidden";
+  else if (radioAge == null) setChip("chip-radio", `${cap(src)}: no data yet`, "bad");
+  else if (!radioLive) setChip("chip-radio", `${cap(src)}: no data for ${radioAge.toFixed(0)} s`, "bad");
+  else setChip("chip-radio", `${cap(src)} receiving · ${rd.rate != null ? rd.rate.toFixed(1) : "…"} msg/s`, "good");
   const h = S.home;
   if (h.setting) setChip("chip-home", `Setting start point ${h.samples}/${h.needed}…`, "warn");
   else if (h.set) setChip("chip-home", `Start point set ${new Date(h.set_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`, "good");
@@ -172,21 +182,45 @@ function renderStatus() {
   if (!audioReady()) setChip("chip-sound", "🔇 Click to enable chime", "warn");
   else setChip("chip-sound", S.settings.chime ? "🔔 Chime on" : "🔕 Chime off", "");
 
-  // banner: the single most important problem
-  const b = $("banner");
-  let text = "", cls = "";
+  // banners: one per kind of problem, stacked, so an out-of-bounds alert is
+  // never replaced by a data problem (or the other way round)
+  const banners = [];
+  if (!connected && lostSince != null && Date.now() - lostSince > 2000) banners.push(["bad", "Lost connection to the app. Is the terminal window still open?"]);
+  const link = linkProblem(g, age, stale, radioAge, radioLive, src);
+  if (link) banners.push(link);
   const bd = S.boundary;
-  if (!connected && lostSince != null && Date.now() - lostSince > 2000) { text = "Lost connection to the app. Is the terminal window still open?"; cls = "bad"; }
-  else if (bd && bd.status === "out" && !stale) { text = "OUT OF BOUNDS — RETURN NOW"; cls = "bad"; }
-  else if (S.source.kind === "none") { text = "No GPS source. Click GPS source to connect the radio."; cls = "info"; }
-  else if (!g) { text = "Waiting for GPS data…"; cls = "warn"; }
-  else if (stale) { text = `NO GPS DATA FOR ${age.toFixed(0)} s`; cls = "bad"; }
-  else if (!g.fix) { text = "No GPS fix. Needs open sky; can take a minute."; cls = "warn"; }
-  else if (bd && bd.status === "warn") { text = "Close to boundary — ready the pilot"; cls = "warn"; }
-  else if (h.setting) { text = `Setting start point — hold still (${h.samples}/${h.needed})`; cls = "warn"; }
-  b.textContent = text;
-  b.className = "banner" + (text ? " " + cls : " hidden");
+  const old = stale ? " (last known position)" : "";
+  if (bd && bd.status === "out") banners.push(["bad", `OUT OF BOUNDS — RETURN NOW${old}`]);
+  else if (bd && bd.status === "warn") banners.push(["warn", `Close to boundary — ready the pilot${old}`]);
+  if (h.setting) banners.push(["warn", `Setting start point — hold still (${h.samples}/${h.needed})`]);
+  // update in place, so a ticking "N s" does not restart the pulse animation
+  const box = $("banners");
+  while (box.children.length > banners.length) box.lastChild.remove();
+  banners.forEach(([cls, text], k) => {
+    const el = box.children[k] || box.appendChild(document.createElement("div"));
+    if (el.className !== "banner " + cls) el.className = "banner " + cls;
+    if (el.textContent !== text) el.textContent = text;
+  });
   $("guide").classList.toggle("stale", stale);
+}
+
+const RADIO_STALE = 2.0;   // s without any message before the link counts as down
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+function sourceWord() {
+  return { serial: "radio", sim: "simulator", replay: "replay" }[S.source.kind] || "source";
+}
+
+// The data link, from the outside in: source → radio messages → GPS position → fix.
+function linkProblem(g, age, stale, radioAge, radioLive, src) {
+  if (S.source.kind === "none") return ["info", "No GPS source. Click GPS source to connect the radio."];
+  if (radioAge == null) return ["warn", S.source.kind === "serial" ? `Waiting for data from the radio… (${S.source.status})` : `Waiting for the ${src}…`];
+  if (!radioLive) return ["bad", S.source.kind === "serial"
+    ? `NO DATA FROM THE RADIO FOR ${radioAge.toFixed(0)} s — check the aircraft's power and the radio link`
+    : `No data from the ${src} for ${radioAge.toFixed(0)} s`];
+  if (!g) return ["warn", `${cap(src)} connected, but no GPS position yet`];
+  if (stale) return ["bad", `${cap(src)} connected, but NO GPS POSITION FOR ${age.toFixed(0)} s`];
+  if (!g.fix) return ["warn", `${cap(src)} connected, but the GPS has no fix (${g.sats} sats). Needs open sky; can take a minute.`];
+  return null;
 }
 
 function initDial() {
@@ -218,8 +252,15 @@ function renderGuide() {
   else if (i == null) { $("wp-index").textContent = "Course complete"; $("wp-name").textContent = ""; }
   else { $("wp-index").textContent = `WP ${i + 1} of ${wps.length}`; $("wp-name").textContent = wps[i].name; }
 
-  const turn = $("turn-text"), sub = $("turn-sub");
+  const turn = $("turn-text"), sub = $("turn-sub"), vert = $("turn-vert");
   $("dial-north").classList.remove("show");
+  // UP / DOWN line above LEFT / RIGHT, so the copilot calls both ("up and left")
+  if (st) {
+    const v = st.vertical;
+    vert.textContent = v === "CLIMB" ? "↑ UP &" : v === "DESCEND" ? "↓ DOWN &" : "LEVEL";
+    vert.className = "turn-vert" + (v === "HOLD" ? " hold" : "");
+  } else { vert.textContent = "—"; vert.className = "turn-vert blank"; }
+  const vsub = st && st.vertical !== "HOLD" ? `${st.vertical === "CLIMB" ? "Climb" : "Descend"} ${Math.abs(st.climb).toFixed(1)} m · ` : "";
   if (!st) {
     turn.className = "turn-text";
     turn.textContent = i == null ? "—" : !g || !g.fix ? "NO GPS" : !S.home.set ? "NO START" : "—";
@@ -228,14 +269,14 @@ function renderGuide() {
   } else if (st.relative == null) {
     turn.className = "turn-text";
     turn.textContent = `${compass(st.bearing)} ${st.bearing.toFixed(0)}°`;
-    sub.textContent = "Too slow for a ground track: arrow points to the waypoint from north";
+    sub.textContent = vsub + "Too slow for a ground track: arrow points to the waypoint from north";
     $("dial-north").classList.add("show");
     setArrow(st.bearing, "");
   } else {
     const cls = st.turn === "AHEAD" ? "ahead" : "turn";
     turn.className = "turn-text " + cls;
     turn.textContent = st.turn === "AHEAD" ? "AHEAD" : `${st.turn} ${Math.abs(st.relative).toFixed(0)}°`;
-    sub.textContent = `Waypoint bears ${st.bearing.toFixed(0)}° ${compass(st.bearing)} · track ${g.course.toFixed(0)}°`;
+    sub.textContent = `${vsub}Waypoint bears ${st.bearing.toFixed(0)}° ${compass(st.bearing)} · track ${g.course.toFixed(0)}°`;
     setArrow(st.relative, cls);
   }
 
@@ -527,6 +568,9 @@ function fillCourseForm() {
   $("b-lat").value = b.center_lat; $("b-lon").value = b.center_lon;
   $("b-se").value = b.semi_east; $("b-sn").value = b.semi_north;
   $("b-rot").value = b.rotation_deg; $("b-warn").value = b.warn_at;
+  $("f-on").checked = S.settings.flash_on_reach !== false;
+  $("f-secs").value = S.settings.flash_seconds || 1.6;
+  $("f-secs").disabled = !$("f-on").checked;
   renderCourseRows();
 }
 function renderCourseRows() {
@@ -602,10 +646,15 @@ $("c-import").onchange = async (ev) => {
 };
 $("c-save").onclick = async () => {
   readCourseForm();
-  try { await api("PUT", "/api/course", draft); $("dlg-course").close(); }
+  try {
+    await api("POST", "/api/settings", { flash_on_reach: $("f-on").checked, flash_seconds: $("f-secs").value });
+    await api("PUT", "/api/course", draft);
+    $("dlg-course").close();
+  }
   catch (e) { $("c-error").textContent = e.message; }
 };
 $("btn-course").onclick = openCourse;
+$("f-on").onchange = () => { $("f-secs").disabled = !$("f-on").checked; };
 
 // ------------------------------------------------------------------ source dialog
 async function loadPorts() {
@@ -620,7 +669,22 @@ async function sourceAction(fn) {
   $("s-error").textContent = "";
   try { await fn(); $("dlg-source").close(); } catch (e) { $("s-error").textContent = e.message; }
 }
-$("btn-source").onclick = () => { $("s-error").textContent = ""; loadPorts(); $("dlg-source").showModal(); };
+$("btn-source").onclick = () => { $("s-error").textContent = ""; fillSmoothing(); loadPorts(); $("dlg-source").showModal(); };
+function fillSmoothing() {
+  const sm = S.settings.smoothing;
+  $("sm-on").checked = sm.enabled;
+  $("sm-h").value = sm.horizontal_s;
+  $("sm-v").value = sm.vertical_s;
+  $("sm-note").textContent = "";
+}
+$("sm-apply").onclick = async () => {
+  $("s-error").textContent = "";
+  try {
+    await api("POST", "/api/settings", { smoothing: { enabled: $("sm-on").checked, horizontal_s: $("sm-h").value, vertical_s: $("sm-v").value } });
+    $("sm-note").textContent = $("sm-on").checked ? "Smoothing on." : "Smoothing off.";
+  } catch (e) { $("s-error").textContent = e.message; }
+};
+$("sm-on").onchange = () => $("sm-apply").click();   // the checkbox takes effect straight away
 $("s-refresh").onclick = loadPorts;
 $("s-connect").onclick = () => sourceAction(() => api("POST", "/api/source", { kind: "serial", port: $("s-port").value, baudrate: +$("s-baud").value }));
 $("sim-start").onclick = () => sourceAction(() => api("POST", "/api/source", { kind: "sim" }));

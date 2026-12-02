@@ -11,6 +11,7 @@
   <div class="brand">FlightLab Copilot</div>
   <div class="chips">
     <span class="chip rec hidden" id="chip-rec" title="Fixes and events are being written to a CSV">● REC</span>
+    <span class="chip" id="chip-radio" title="Messages per second arriving from the ground radio (any NMEA message, with or without a GPS position)">Radio —</span>
     <span class="chip" id="chip-gps" title="GPS fix, satellites, HDOP and update rate">GPS —</span>
     <span class="chip" id="chip-source" title="Where GPS data comes from">No source</span>
     <span class="chip" id="chip-home" title="Altitudes are heights above this start point">Start point —</span>
@@ -27,7 +28,8 @@
   </nav>
 </header>
 
-<div id="banner" class="banner hidden"></div>
+<!-- one banner per kind of problem, so out of bounds is never hidden by a data problem -->
+<div id="banners" class="banners"></div>
 
 <main class="layout" id="layout">
   <section class="guide" id="guide">
@@ -43,6 +45,7 @@
         <path class="dial-track" d="M0,-150 L-12,-132 L12,-132 Z"/>
       </svg>
       <div class="turn-box">
+        <div id="turn-vert" class="turn-vert blank">—</div>
         <div id="turn-text" class="turn-text">—</div>
         <div id="turn-sub" class="turn-sub"></div>
       </div>
@@ -118,6 +121,13 @@
         <label title="Warn once the ellipse value passes this (gpslog.py uses 0.7)">Warn at <input id="b-warn" type="number" step="0.05" min="0" max="1"></label>
       </div>
     </fieldset>
+    <fieldset>
+      <legend>When a waypoint is reached</legend>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="f-on"> Flash the screen green</label>
+        <label title="How long the green flash stays on the screen">Flash time (s) <input id="f-secs" type="number" step="0.1" min="0.2" max="30" style="width:6em"></label>
+      </div>
+    </fieldset>
     <p id="c-error" class="error"></p>
     <div class="row end">
       <a class="button" href="/api/course/export">Export file</a>
@@ -156,6 +166,16 @@
       <legend>Simulator</legend>
       <p class="muted">A simulated aircraft flies the course, with wind and GPS noise. For practice and testing.</p>
       <button type="button" id="sim-start" class="primary">Start simulator</button>
+    </fieldset>
+    <fieldset>
+      <legend><label><input type="checkbox" id="sm-on"> Smooth the GPS position</label></legend>
+      <p class="muted">Removes fix-to-fix jitter, most usefully from the altitude. It cannot remove slow GPS drift, which looks the same as real motion. The response time is how long the smoothing takes to follow a change: longer is steadier but lags more in turns and climbs (there is no lag in steady, straight flight). 0 turns it off for that direction. Suggested: 0.3 s horizontal, 1 s vertical. Recordings keep the raw GPS as well.</p>
+      <div class="row">
+        <label title="East/north position. Keep this short: above about 0.5 s the smoothed position lags behind the aircraft in turns (several metres at 1 s), which can cost a waypoint.">Horizontal response (s) <input id="sm-h" type="number" step="0.1" min="0" max="10" style="width:7em"></label>
+        <label title="Altitude, which is noisier than position. Around 1 s; much longer lags behind climbs and descents.">Vertical response (s) <input id="sm-v" type="number" step="0.1" min="0" max="10" style="width:7em"></label>
+        <button type="button" id="sm-apply" class="primary">Apply</button>
+        <span id="sm-note" class="muted"></span>
+      </div>
     </fieldset>
     <p id="s-error" class="error"></p>
     <div class="row end">

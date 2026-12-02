@@ -168,3 +168,68 @@ def test_record_stop_download_clear(tmp_path):
     assert list(eng.trail) == []
     assert c.post("/api/record", json={"action": "bogus"}).status_code == 400
     eng.shutdown()
+
+
+def test_radio_messages_counted_without_a_position(tmp_path):
+    eng = make_engine(tmp_path, [wp(0, 100, 20)])
+    assert eng.snapshot()["radio"]["last"] is None
+    eng.set_source("sim")
+    eng.source.stop()                     # count by hand instead of the simulator thread
+    eng.source_started = time.time() - 10
+    eng.packet_times.clear()
+    for _ in range(30):                   # e.g. GSV/GSA lines from a GPS with no fix
+        eng.on_packet()
+    snap = eng.snapshot()
+    assert snap["radio"]["count"] == 30
+    assert snap["radio"]["rate"] == pytest.approx(10.0)
+    assert snap["radio"]["last"] == pytest.approx(time.time(), abs=1)
+    eng.set_source("none")
+    assert eng.snapshot()["radio"] == {"last": None, "rate": None, "count": 0}
+
+
+def test_simulator_reports_message_rate(tmp_path):
+    eng = make_engine(tmp_path, [wp(0, 100, 20)])
+    eng.set_source("sim")
+    try:
+        time.sleep(1.2)
+        r = eng.snapshot()["radio"]
+        assert r["count"] >= 4 and 3.0 < r["rate"] < 7.0
+    finally:
+        eng.shutdown()
+
+
+def test_flash_settings(tmp_path):
+    eng = make_engine(tmp_path, [])
+    assert eng.settings["flash_on_reach"] is True and eng.settings["flash_seconds"] == 1.6
+    eng.update_settings({"flash_on_reach": False, "flash_seconds": "3.5"})
+    assert eng.settings["flash_on_reach"] is False and eng.settings["flash_seconds"] == 3.5
+    assert Store(tmp_path).settings()["flash_seconds"] == 3.5      # kept between sessions
+    for bad in ("abc", 0, 100):
+        with pytest.raises(ValueError):
+            eng.update_settings({"flash_seconds": bad})
+    assert eng.settings["flash_seconds"] == 3.5
+
+
+def test_simulator_flies_heights_above_the_apps_start_point(tmp_path):
+    """Moving the start point (e.g. "Set start here" in the air) moves the heights the simulator flies."""
+    from flightlabcopilot.sources import SimSource
+    eng = make_engine(tmp_path, [wp(0, 300, 15)])
+    heights = []
+    for start_alt in (None, SimSource.GROUND_ALT + 15.0):
+        eng.home = None if start_alt is None else {"lat": LAT0, "lon": LON0, "alt": start_alt, "set_at": 0}
+        fixes = []
+        sim = SimSource(None, lambda s: None, LAT0, LON0, eng.target_for_sim, seed=1)
+
+        def collect(fx, fixes=fixes, sim=sim):
+            fixes.append(fx)
+            if len(fixes) == 150:          # 30 simulated seconds, then stop exactly here
+                sim.stop()
+        sim.on_fix = collect
+        sim.stop_event.wait = lambda timeout=None, sim=sim: sim.stop_event.is_set()   # no real-time pacing
+        sim.start()
+        sim.join(10)
+        assert len(fixes) == 150
+        heights.append(sum(f.alt for f in fixes[-25:]) / 25 - SimSource.GROUND_ALT)
+    # same seed, same noise: the only difference is the 15 m higher start point
+    assert heights[0] == pytest.approx(15.0, abs=3.0)
+    assert heights[1] - heights[0] == pytest.approx(15.0, abs=0.5)

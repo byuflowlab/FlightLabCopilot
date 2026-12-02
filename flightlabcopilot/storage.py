@@ -57,6 +57,10 @@ DEFAULT_SETTINGS = {
     "stale_after": 1.5,                # s without a fix before the display greys out
     "trail_seconds": 120,
     "chime": True,
+    "flash_on_reach": True,            # green full-screen flash when a waypoint is reached
+    "flash_seconds": 1.6,              # how long the flash stays up
+    # GPS smoothing (see smoothing.py): response time in seconds per axis; 0 = none on that axis
+    "smoothing": {"enabled": False, "horizontal_s": 0.3, "vertical_s": 1.0},
     "theme": "day",
 }
 

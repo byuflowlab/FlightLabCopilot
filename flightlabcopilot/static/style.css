@@ -97,9 +97,10 @@ code { font-family: ui-monospace, Menlo, monospace; }
 .chip-btn { cursor: pointer; }
 .actions { display: flex; gap: 6px; }
 
-/* ---- banner */
+/* ---- banners (stacked, one per kind of problem) */
+.banners { display: flex; flex-direction: column; }
 .banner {
-  padding: 10px 16px;
+  padding: 8px 16px;
   font-size: 28px;
   font-weight: 800;
   text-align: center;
@@ -107,7 +108,9 @@ code { font-family: ui-monospace, Menlo, monospace; }
 }
 .banner.bad { background: var(--bad); color: #fff; animation: pulse 0.8s infinite alternate; }
 .banner.warn { background: var(--warn-bg); color: var(--warn); border-bottom: 2px solid var(--warn); }
-.banner.info { background: var(--panel); color: var(--muted); }
+.banner.info { background: var(--panel); color: var(--muted); font-size: 22px; }
+.banner.warn { font-size: 24px; }
+.banner + .banner { border-top: 2px solid var(--bg); }
 @keyframes pulse { from { opacity: 1; } to { opacity: 0.65; } }
 
 /* ---- layout */
@@ -143,10 +146,13 @@ code { font-family: ui-monospace, Menlo, monospace; }
 .arrow.ahead path { fill: var(--good); }
 .arrow.turn path { fill: var(--turn); }
 .arrow.none { display: none; }
-.turn-box { flex: 1; min-width: 0; }
+.turn-box { flex: 1; min-width: 0; container-type: inline-size; }   /* cqi below = % of this box's width */
 .turn-text { font-size: clamp(48px, 7.5vw, 110px); font-weight: 900; line-height: 1; }
 .turn-text.ahead { color: var(--good); }
 .turn-text.turn { color: var(--turn); }
+.turn-vert { font-size: min(clamp(36px, 5.5vw, 84px), 18cqi); font-weight: 900; line-height: 1.05; color: var(--info); white-space: nowrap; }
+.turn-vert.hold { color: var(--good); }
+.turn-vert.blank { visibility: hidden; }
 .turn-sub { font-size: 22px; color: var(--muted); margin-top: 8px; }
 
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
@@ -205,6 +211,7 @@ code { font-family: ui-monospace, Menlo, monospace; }
 .dlg h2 { margin: 0 0 10px; }
 .dlg fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 10px 0; }
 .dlg label { display: inline-flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--muted); }
+.dlg label.check { flex-direction: row; align-items: center; gap: 6px; font-size: 15px; color: var(--text); }
 .dlg legend label, .dlg .row > label:has(input[type=radio]) { flex-direction: row; align-items: center; gap: 6px; font-size: 15px; color: var(--text); }
 .row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 8px 0; }
 .row.end { align-items: center; margin-top: 14px; }

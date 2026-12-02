@@ -15,9 +15,11 @@ from collections import deque
 from pathlib import Path
 
 from . import nav
+from .smoothing import PositionSmoother
 from .sources import Fix, ReplaySource, SerialSource, SimSource, Source
 from .storage import Store, validate_course
 
+PACKET_WINDOW = 3.0        # s over which the radio message rate is averaged
 HOME_SAMPLES = 10          # fixes averaged for the start point (2 s at 5 Hz)
 HOME_KEEP_HOURS = 6.0      # reuse a saved start point this recent after a restart
 MAX_SEGMENT_GAP = 1.5      # s; longer gaps between fixes are not interpolated
@@ -26,7 +28,10 @@ EVENT_KEEP = 50
 LOG_COLUMNS = [
     # gpslog.py columns first, so a log can be replayed or read by the 415 scripts
     "time", "fix", "NumSat", "latitude", "longitude", "altitude", "speed", "ground_course", "covariance",
-    "wall_time", "height_above_start", "east", "north", "active_wp", "distance_to_wp", "boundary", "event",
+    # latitude/longitude/altitude above are always the raw GPS, so a replay is not smoothed twice;
+    # the smooth_* columns (empty when smoothing is off) are what the app navigated with
+    "wall_time", "height_above_start", "east", "north", "active_wp", "distance_to_wp", "boundary",
+    "smooth_latitude", "smooth_longitude", "smooth_altitude", "event",
 ]
 
 
@@ -101,6 +106,8 @@ class Engine:
         self.steer: nav.Steering | None = None
         self.boundary_value: float | None = None
         self.recv_times: deque = deque(maxlen=11)
+        self.packet_times: deque = deque(maxlen=1000)   # every message from the source, position or not
+        self.source_started: float | None = None
         self.trail: deque = deque(maxlen=int(self.settings["trail_seconds"] * 5))
         self.events: deque = deque(maxlen=EVENT_KEEP)
         self.event_id = 0
@@ -110,6 +117,8 @@ class Engine:
         self.last_run_save = 0.0
         self.map_job: dict | None = None
         self.leaving: int | None = None          # waypoint just reached, still inside its bubble
+        self.smoother: PositionSmoother | None = None
+        self._smoothing_changed()
         self._stop = threading.Event()
         threading.Thread(target=self._heartbeat, daemon=True, name="heartbeat").start()
 
@@ -118,6 +127,12 @@ class Engine:
         b = self.course["boundary"]
         self.origin = (b["center_lat"], b["center_lon"])
         self.wp_local = [(*nav.to_local(*self.origin, w["lat"], w["lon"]), w["alt"]) for w in self.course["waypoints"]]
+
+    def _smoothing_changed(self):
+        """Rebuild (and so restart) the smoother after its settings or the local frame change."""
+        sm = self.settings["smoothing"]
+        self.smoother = PositionSmoother(self.origin, float(sm["horizontal_s"]), float(sm["vertical_s"]),
+                                         MAX_SEGMENT_GAP) if sm["enabled"] else None
 
     def _blank_entry(self, w):
         return {"key": list(_wp_key(w)), "status": "pending", "how": None, "at": None, "closest": None}
@@ -148,12 +163,17 @@ class Engine:
         return None
 
     def target_for_sim(self):
+        """What the simulator flies at: the active waypoint (None when the course is
+        finished) and the start point's GPS altitude (None until one is set), so the
+        simulator holds heights above *this app's* start point, as a pilot following
+        the screen would, even after the start point is moved."""
         with self.lock:
+            start_alt = self.home["alt"] if self.home else None
             i = self.active_index()
             if i is None:
-                return None
+                return None, start_alt
             w = self.course["waypoints"][i]
-            return (w["lat"], w["lon"], w["alt"])
+            return (w["lat"], w["lon"], w["alt"]), start_alt
 
     # ================================================================ events
     def _event(self, kind: str, text: str, **extra):
@@ -169,6 +189,10 @@ class Engine:
             self.source_status = text
         self.publish()
 
+    def on_packet(self):
+        with self.lock:
+            self.packet_times.append(time.time())
+
     def on_fix(self, fx: Fix):
         with self.lock:
             self.last_fix = fx
@@ -181,16 +205,23 @@ class Engine:
             if not fx.usable:
                 self.local = None
                 self.steer = None
+                if self.smoother:
+                    self.smoother.reset()
                 self.log.write(row)
             else:
-                self._process(fx, row)
+                pos = fx
+                if self.smoother:
+                    pos = self.smoother.update(fx)
+                    row.update(smooth_latitude=pos.lat, smooth_longitude=pos.lon, smooth_altitude=f"{pos.alt:.3f}")
+                self._process(pos, row, raw=fx)
                 self.log.write(row)
         self.publish()
 
-    def _process(self, fx: Fix, row: dict):
-        # start point
+    def _process(self, fx: Fix, row: dict, raw: Fix | None = None):
+        """``fx`` is the (possibly smoothed) position to navigate with; ``raw`` the GPS fix as received."""
+        # start point: averaged from the raw fixes, which is smoothing enough on the ground
         if self.home_samples is not None:
-            self.home_samples.append(fx)
+            self.home_samples.append(raw or fx)
             if len(self.home_samples) >= HOME_SAMPLES:
                 s = self.home_samples
                 self.home = {
@@ -273,6 +304,7 @@ class Engine:
             self.course = course
             self.store.save("course.json", course)
             self._course_changed()
+            self._smoothing_changed()   # the local frame may have moved
             # keep progress of waypoints that did not move
             self.run["waypoints"] = [old.get(_wp_key(w)) or self._blank_entry(w) for w in course["waypoints"]]
             self.prev_point = None
@@ -347,12 +379,27 @@ class Engine:
         self.publish()
 
     def update_settings(self, patch: dict):
-        allowed = {"min_speed", "stale_after", "chime", "theme", "map"}
+        allowed = {"min_speed", "stale_after", "chime", "theme", "map", "flash_on_reach", "flash_seconds", "smoothing"}
+        if "smoothing" in patch:
+            patch = {**patch, "smoothing": _check_smoothing(patch["smoothing"], self.settings["smoothing"])}
+        if "flash_seconds" in patch:
+            try:
+                secs = float(patch["flash_seconds"])
+            except (TypeError, ValueError):
+                raise ValueError("flash time must be a number of seconds") from None
+            if not 0.2 <= secs <= 30:
+                raise ValueError("flash time must be between 0.2 and 30 seconds")
+            patch = {**patch, "flash_seconds": secs}
+        if "flash_on_reach" in patch:
+            patch = {**patch, "flash_on_reach": bool(patch["flash_on_reach"])}
         with self.lock:
             for k, v in patch.items():
                 if k in allowed:
                     self.settings[k] = v
             self.store.save("settings.json", self.settings)
+            if "smoothing" in patch:
+                self._smoothing_changed()
+                self._event("smoothing", _describe_smoothing(self.settings["smoothing"]))
         self.publish()
 
     # ================================================================ sources
@@ -366,6 +413,10 @@ class Engine:
             self.steer = None
             self.prev_point = None
             self.recv_times.clear()
+            self.packet_times.clear()
+            self.source_started = None
+            if self.smoother:
+                self.smoother.reset()
             if kind == "serial":
                 port = kw["port"]
                 baud = int(kw.get("baudrate") or 57600)
@@ -386,6 +437,8 @@ class Engine:
             if self.source:
                 self.source_status = f"Starting {self.source.describe()}"
                 self._event("source", f"GPS source: {self.source.describe()}")
+                self.source.on_packet = self.on_packet
+                self.source_started = time.time()
                 self.source.start()
         self.publish()
 
@@ -405,6 +458,14 @@ class Engine:
                 span = self.recv_times[-1] - self.recv_times[0]
                 if span > 0:
                     rate = (len(self.recv_times) - 1) / span
+            now = time.time()
+            window = min(PACKET_WINDOW, now - self.source_started) if self.source_started else 0.0
+            recent = sum(1 for t in self.packet_times if t > now - PACKET_WINDOW)
+            radio = {
+                "last": self.packet_times[-1] if self.packet_times else None,
+                "rate": recent / window if window >= 0.5 else None,
+                "count": recent,
+            }
             s = self.steer
             i = self.active_index()
             snap = {
@@ -415,6 +476,7 @@ class Engine:
                     "describe": self.source.describe() if self.source else "none",
                     "status": self.source_status,
                 },
+                "radio": radio,
                 "gps": None if fx is None else {
                     "received": fx.received, "fix": fx.fix and fx.usable, "sats": fx.sats,
                     "hdop": math.sqrt(fx.hdop2) if fx.hdop2 == fx.hdop2 and fx.hdop2 >= 0 else None,
@@ -489,6 +551,28 @@ class Engine:
             fx = self.last_fix
             if fx is None or time.time() - fx.received > 0.9:
                 self.publish()
+
+
+def _check_smoothing(new, old: dict) -> dict:
+    if not isinstance(new, dict):
+        raise ValueError("smoothing settings must be an object")
+    out = {**old, **{k: v for k, v in new.items() if k in old}}
+    out["enabled"] = bool(out["enabled"])
+    for key, what in (("horizontal_s", "horizontal"), ("vertical_s", "vertical")):
+        try:
+            v = float(out[key])
+        except (TypeError, ValueError):
+            raise ValueError(f"{what} smoothing time must be a number of seconds") from None
+        if not 0 <= v <= 10:
+            raise ValueError(f"{what} smoothing time must be between 0 and 10 seconds")
+        out[key] = v
+    return out
+
+
+def _describe_smoothing(sm: dict) -> str:
+    if not sm["enabled"]:
+        return "GPS smoothing off"
+    return f"GPS smoothing on: horizontal {sm['horizontal_s']:g} s, vertical {sm['vertical_s']:g} s"
 
 
 def _f(x):
