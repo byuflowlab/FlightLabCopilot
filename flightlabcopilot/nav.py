@@ -71,8 +71,12 @@ class Approach:
     bubble: float        # smallest bubble distance along the segment (<= 1 is a hit)
 
 
-def segment_approach(p0, p1, w, radius_h: float, radius_v: float) -> Approach:
+def segment_approach(p0, p1, w, radius_h: float, radius_v: float, circle: bool = False) -> Approach:
     """Closest approach to waypoint ``w`` while flying straight from ``p0`` to ``p1``.
+
+    With ``circle`` the bubble is a circle on the ground (a cylinder of any
+    height): height is ignored for both the hit and the closest distance, though
+    the vertical miss is still reported.
 
     Points are (east, north, up) in metres. At 5 Hz and flying speed the
     aircraft moves several metres between fixes, so checking only the fixes
@@ -81,7 +85,9 @@ def segment_approach(p0, p1, w, radius_h: float, radius_v: float) -> Approach:
     """
     if p0 is None:
         p0 = p1
-    t = _closest_t(p0, p1, w, (1.0, 1.0, 1.0))
+    if circle:
+        radius_v = math.inf
+    t = _closest_t(p0, p1, w, (1.0, 1.0, math.inf if circle else 1.0))
     c = [a + t * (b - a) for a, b in zip(p0, p1)]
     de, dn, du = c[0] - w[0], c[1] - w[1], c[2] - w[2]
     # The hit test uses the bubble's own shape, which can pick a different
@@ -90,7 +96,7 @@ def segment_approach(p0, p1, w, radius_h: float, radius_v: float) -> Approach:
     cb = [a + tb * (b - a) for a, b in zip(p0, p1)]
     bub = bubble_distance(cb[0] - w[0], cb[1] - w[1], cb[2] - w[2], radius_h, radius_v)
     return Approach(
-        distance=math.sqrt(de * de + dn * dn + du * du),
+        distance=math.hypot(de, dn) if circle else math.sqrt(de * de + dn * dn + du * du),
         horizontal=math.hypot(de, dn),
         vertical=du,
         bubble=bub,
@@ -107,12 +113,12 @@ class Steering:
     relative: float | None      # turn needed relative to the ground track (deg, + = right); None when too slow
     turn: str                   # "LEFT", "RIGHT", "AHEAD" or "" (no track)
     climb: float                # waypoint height minus aircraft height (m), + = climb
-    vertical: str               # "CLIMB", "DESCEND" or "HOLD"
+    vertical: str               # "CLIMB", "DESCEND", "HOLD", or "" when height does not count (circle)
     time_to_go: float | None    # s at the current ground speed along the track, None if not closing
 
 
 def steering(pos, wp, ground_course_deg: float, speed: float, *, radius_v: float,
-             min_speed: float = 2.0, ahead_deg: float = 10.0) -> Steering:
+             min_speed: float = 2.0, ahead_deg: float = 10.0, circle: bool = False) -> Steering:
     """Where to fly from ``pos`` to ``wp`` (both (east, north, up) in metres).
 
     Directions are relative to the GPS ground track, not the nose heading: in
@@ -131,7 +137,9 @@ def steering(pos, wp, ground_course_deg: float, speed: float, *, radius_v: float
         closing = speed * math.cos(math.radians(rel))
         if closing > 0.5:
             ttg = dist_h / closing
-    if abs(du) <= 0.5 * radius_v:
+    if circle:
+        vert = ""
+    elif abs(du) <= 0.5 * radius_v:
         vert = "HOLD"
     else:
         vert = "CLIMB" if du > 0 else "DESCEND"
@@ -160,6 +168,15 @@ def ellipse_value(center_lat: float, center_lon: float, semi_east: float, semi_n
     th = math.radians(rotation_deg)
     ct, st = math.cos(th), math.sin(th)
     return ((dx * ct + dy * st) / semi_east) ** 2 + ((dx * st - dy * ct) / semi_north) ** 2
+
+
+def ceiling_status(height: float, ceiling: float, warn_frac: float = 0.9) -> str:
+    """'out' above the ceiling, 'warn' above ``warn_frac`` of it, else 'ok'."""
+    if height > ceiling:
+        return "out"
+    if height > warn_frac * ceiling:
+        return "warn"
+    return "ok"
 
 
 def boundary_status(value: float, warn_at: float = 0.7) -> str:

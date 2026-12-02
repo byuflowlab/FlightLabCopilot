@@ -147,7 +147,7 @@ code { font-family: ui-monospace, Menlo, monospace; }
 .arrow.turn path { fill: var(--turn); }
 .arrow.none { display: none; }
 .turn-box { flex: 1; min-width: 0; container-type: inline-size; }   /* cqi below = % of this box's width */
-.turn-text { font-size: clamp(48px, 7.5vw, 110px); font-weight: 900; line-height: 1; }
+.turn-text { font-size: min(clamp(48px, 7.5vw, 110px), 22cqi); font-weight: 900; line-height: 1; }
 .turn-text.ahead { color: var(--good); }
 .turn-text.turn { color: var(--turn); }
 .turn-vert { font-size: min(clamp(36px, 5.5vw, 84px), 18cqi); font-weight: 900; line-height: 1.05; color: var(--info); white-space: nowrap; }

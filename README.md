@@ -35,7 +35,7 @@ You can also replay a recorded flight: **GPS source → Replay a recorded flight
 
 1. **Connect the radio.** Plug the ground radio into USB. Power the aircraft's GPS and radio (keep them at least 4 inches apart, as in the 415gps instructions). Click **GPS source**, pick the port (likely ones such as `/dev/cu.usbserial-…` are listed first) and click **Connect**. The app reconnects by itself if the cable is bumped, and connects to the same port automatically the next time it starts.
 2. **Wait for a fix.** The *Radio* chip at the top turns green as soon as messages arrive from the radio and shows how many per second; it stays green even while the GPS has no position, so it tells you the radio link itself works. The GPS chip turns green once there is a fix, showing the number of satellites, HDOP (lower is better; above 2 turns it yellow) and the update rate (about 5 Hz). A first fix needs open sky and can take a minute.
-3. **Set the start point.** All altitudes are heights above the start point. The app takes it automatically from the first 2 s of fixes. If the aircraft was not on the ground and still at that moment, put it on the ground at the launch spot and click **Set start here**. A start point is reused for 6 hours, so restarting the app mid-session does not lose it.
+3. **Set the start point.** All altitudes are heights above the start point. Until you set one, the app uses the course's default start point (the chip says *Start point: course default*), whose ground altitude is a fixed GPS altitude (1508 m). GPS altitude drifts by several metres from day to day, so put the aircraft on the ground at the launch spot and click **Set start here**: the app averages the next 2 s of fixes. A start point set this way is reused for 6 hours, so restarting the app mid-session does not lose it. The simulator and replays take their own start point from their first fixes; it is used only while they run and is never kept for a real flight.
 4. **Enable the chime.** Browsers only play sound after a click on the page, so click once anywhere (the chip at the top shows 🔔 when sound is ready).
 5. **Record.** Click the green **● Record** button before take-off. It turns into a red **■ Stop** button, and a red *REC* timer shows at the top while recording.
 6. **Fly.** The copilot reads the left half of the screen and calls it to the pilot.
@@ -44,13 +44,14 @@ You can also replay a recorded flight: **GPS source → Replay a recorded flight
 ## Reading the screen
 
 - **Waypoint title** shows which waypoint is next, e.g. *WP 2 of 5 · Tower*.
-- **Arrow and turn text** show how far to turn: *LEFT 35°*, *RIGHT 20°*, or *AHEAD* (within 10°). Above it, in blue, is the height call: *↑ UP &* or *↓ DOWN &*, so the copilot reads it as "up and left 35°", or a green *LEVEL* when the height is within half the bubble height of the target. The line underneath gives the climb or descent in metres. Straight up on the dial is the direction the aircraft is moving over the ground. Directions are relative to the GPS ground track, not where the nose points; in a crosswind the track is what has to point at the waypoint. Below 2 m/s the track is meaningless, so the dial shows **N** at the top and the arrow points to the waypoint from north instead.
+- **Arrow and turn text** show how far to turn: *LEFT 35°*, *RIGHT 20°*, or *AHEAD* (within 10°). When the course requires the full 3-D bubble (*Circle only* turned off), above it in blue is the height call: *↑ UP &* or *↓ DOWN &*, so the copilot reads it as "up and left 35°", or a green *LEVEL* when the height is within half the bubble height of the target. The line underneath gives the climb or descent in metres. Straight up on the dial is the direction the aircraft is moving over the ground. Directions are relative to the GPS ground track, not where the nose points; in a crosswind the track is what has to point at the waypoint. Below 2 m/s the track is meaningless, so the dial shows **N** at the top and the arrow points to the waypoint from north instead.
 - **Distance** is the horizontal distance to the waypoint, with the straight-line (3-D) distance and the time to go at the current speed underneath.
-- **Altitude** says *↑ CLIMB*, *↓ DESCEND* or *HOLD* (green, within half the bubble height of the target), with the current height and the target height.
+- **Altitude** shows the current height above the start point, with the planned waypoint height for reference (with *Circle only*, the default), or says *↑ CLIMB*, *↓ DESCEND* or *HOLD* (green, within half the bubble height of the target) when the height counts.
 - **Closest so far** is the closest the aircraft has come to the current waypoint, split into horizontal and vertical parts (positive vertical means above).
 - **Banners** across the top, one per kind of problem and stacked, so an out-of-bounds alert is never hidden by a data problem:
   - The data link, from the outside in: *NO DATA FROM THE RADIO* (nothing arriving: aircraft power or radio link), *Radio connected, but NO GPS POSITION* (the radio works but the GPS sends no position), or *Radio connected, but the GPS has no fix*. When the position is out of date the guidance greys out.
   - The boundary: *OUT OF BOUNDS — RETURN NOW* (flashing red) or *Close to boundary — ready the pilot*, marked *(last known position)* if the position is out of date.
+  - The ceiling: *ABOVE THE 400 ft CEILING — DESCEND NOW* (flashing red) or *Close to the 400 ft ceiling* above 90 % of it (360 ft).
   - Setting the start point, and *Lost connection to the app* if the app itself stopped.
 
 ## GPS smoothing
@@ -63,11 +64,11 @@ The GPS chip at the top says *smoothed* while it is on. Recordings keep the raw 
 
 ## Waypoints and completion
 
-Each waypoint has a bubble around it, by default a sphere of 2.5 m radius. A waypoint is **reached** when the aircraft enters its bubble: the screen flashes green, the chime plays and the next waypoint becomes active. The flash can be turned off, or made longer or shorter, in **Course** (*When a waypoint is reached*). Waypoints are flown in order; only the active one can be reached.
+Each waypoint has a bubble around it. By default (**Course → Circle only**) the bubble is a 2.5 m circle around the waypoint's latitude and longitude, at any height: the waypoint altitude is only a plan, and the screen gives left/right directions only. Turn *Circle only* off to require the height as well; the bubble is then a sphere of 2.5 m radius (or an ellipsoid, see below) and the screen adds up/down calls. A waypoint is **reached** when the aircraft enters its bubble: the screen flashes green, the chime plays and the next waypoint becomes active. The flash can be turned off, or made longer or shorter, in **Course** (*When a waypoint is reached*). Waypoints are flown in order; only the active one can be reached.
 
 Because the GPS reports a position only 5 times a second, an aircraft at 15 m/s moves about 3 m between fixes. The app assumes a straight line between fixes when checking the bubble and the closest approach, so a pass between two fixes still counts. After a waypoint is reached its closest approach keeps updating until the aircraft leaves the bubble.
 
-GPS altitude is noisier than horizontal position (often several metres), so a pass can miss the bubble on altitude alone. The **Closest** column shows the horizontal and vertical parts of each miss so a TA can judge it. In **Course** you can make the bubble taller than it is wide (*Bubble half-height*).
+GPS altitude is noisier than horizontal position (often several metres), so with *Circle only* off a pass can miss the bubble on altitude alone. The **Closest** column shows the horizontal and vertical parts of each miss so a TA can judge it. In **Course** you can make the bubble taller than it is wide (*Bubble half-height*).
 
 The TA has the final say. In the waypoint table:
 
@@ -87,9 +88,13 @@ The **History** section under the waypoint table lists how many recordings there
 
 ## Editing the course
 
-Click **Course**. For each waypoint enter a name, latitude and longitude in decimal degrees (south and west are negative, e.g. `40.26764, -111.63587`) and the altitude in metres above the start point. Use the arrows to reorder and ✕ to delete. **Paste many** takes one waypoint per line as `lat, lon, alt` or `name, lat, lon, alt` and replaces the table. **Add at current position** adds a waypoint where the GPS is now, at its current height, which is handy for walking the GPS to a spot.
+Click **Course**. For each waypoint enter a name, latitude and longitude in decimal degrees (south and west are negative, e.g. `40.26764, -111.63587`) and the altitude in metres above the start point. Use the arrows to reorder and ✕ to delete. **Paste many** takes one waypoint per line as `lat, lon, alt` or `name, lat, lon, alt` and replaces the table. **Add at current position** adds a waypoint where the GPS is now, at its current height, which is handy for walking the GPS to a spot. **Reset to default waypoints** replaces the table and the default start point with the app's built-in ones (nothing changes until you click **Save**; **Cancel** keeps the old ones).
+
+The **default start point** (latitude, longitude and the GPS altitude of the ground there) is what heights are measured from until **Set start here** is clicked. The built-in one is 40.26798432216462, -111.63456331014252 at 1508 m. **Use current start point** copies in the one in use, for example one just taken with **Set start here**. Saving a course with a changed start point, or after **Reset to default waypoints**, replaces a start point taken with **Set start here**.
 
 The same dialog sets the bubble size, the green flash on reaching a waypoint (on or off, and how many seconds it stays up; default 1.6 s), and the flying-field boundary: an ellipse given by its centre, two semi-axes and a rotation, exactly as `bdy_center`, `bdy_R` and `bdy_theta` in `gpslog.py` (the defaults are the ones from that file). The app warns past 0.7 of the ellipse (gpslog's value; adjustable under *Warn at*) and alerts outside it.
+
+The boundary also has a **ceiling**, in metres above the start point, which defaults to the FAA limit for small unmanned aircraft: 400 ft (121.92 m) above ground level ([14 CFR 107.51](https://www.law.cornell.edu/cfr/text/14/107.51); the same 400 ft applies to recreational flights under 49 USC 44809). The app warns above 90 % of the ceiling and alerts above it. Height above the start point stands in for height above ground, which is right over a flat field. Controlled airspace near an airport can have a lower limit (see the FAA UAS facility maps); enter it here if so. **FAA 400 ft** puts the default back. The ceiling is checked whenever the boundary is turned on and a start point is set.
 
 Click **Save** to apply. The course is saved on this computer and reloaded next time. Editing the course keeps the progress of waypoints that were not moved. **Export file** downloads the course as a `.course.json` file to keep or share, and **Import file** loads one.
 
@@ -110,7 +115,7 @@ Everything is kept in one data folder, printed in the terminal when the app star
 
 - `course.json`: waypoints, bubble size and boundary.
 - `run.json`: progress through the course.
-- `home.json`: the start point.
+- `course.json` also holds the default start point; `home.json` holds a start point taken with **Set start here**, which is used instead for 6 hours.
 - `settings.json`: last radio port, map and display choices, the waypoint flash and GPS smoothing.
 - `map/`: your picture or downloaded imagery.
 - `logs/`: the recordings, one CSV per Record/Stop. The first columns match `gpslog.py` (`time, fix, NumSat, latitude, longitude, altitude, speed, ground_course, covariance`), followed by the height above the start point, local east/north position, active waypoint, distance to it, boundary value, the smoothed latitude, longitude and altitude when smoothing is on, and events such as waypoints reached and manual overrides. The gpslog columns are always the raw GPS. Logs can be replayed from **GPS source**.

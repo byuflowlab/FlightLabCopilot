@@ -15,7 +15,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 from . import maptiles
 from .engine import Engine
 from .sources import list_serial_ports, read_log
-from .storage import Store
+from .storage import DEFAULT_COURSE, Store
 
 STATIC = Path(__file__).parent / "static"
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
@@ -106,8 +106,14 @@ def create_app(data_dir=None) -> Flask:
     # ---- course and progress
     @app.put("/api/course")
     def put_course():
-        engine.set_course(request.get_json(force=True))
+        body = request.get_json(force=True)
+        reset_start = bool(isinstance(body, dict) and body.pop("reset_start", False))
+        engine.set_course(body, reset_start=reset_start)
         return jsonify(ok=True)
+
+    @app.get("/api/course/default")
+    def default_course():
+        return jsonify(DEFAULT_COURSE)
 
     @app.get("/api/course/export")
     def export_course():
@@ -126,6 +132,12 @@ def create_app(data_dir=None) -> Flask:
     def restart():
         engine.restart_run()
         return jsonify(ok=True)
+
+    @app.get("/api/home")
+    def get_home():
+        with engine.lock:
+            h = engine.home
+            return jsonify(lat=h["lat"], lon=h["lon"], alt=round(h["alt"], 2), default=engine.measured_home is None)
 
     @app.post("/api/home")
     def home():

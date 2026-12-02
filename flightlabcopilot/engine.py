@@ -96,8 +96,9 @@ class Engine:
         self.course = store.course()
         self._course_changed()
         self.run = self._load_run()
-        self.home = self._load_home()
-        self.home_samples: list[Fix] | None = None if self.home else []
+        self.measured_home = self._load_home()   # from "Set start here", or None
+        self._home_changed()
+        self.home_samples: list[Fix] | None = None
         self.source: Source | None = None
         self.source_status = "No GPS source selected"
         self.last_fix: Fix | None = None
@@ -105,6 +106,7 @@ class Engine:
         self.local: dict | None = None
         self.steer: nav.Steering | None = None
         self.boundary_value: float | None = None
+        self.height_above_start: float | None = None   # for the ceiling check
         self.recv_times: deque = deque(maxlen=11)
         self.packet_times: deque = deque(maxlen=1000)   # every message from the source, position or not
         self.source_started: float | None = None
@@ -148,6 +150,13 @@ class Engine:
     def _save_run(self):
         self.store.save("run.json", self.run)
         self.last_run_save = time.time()
+
+    def _home_changed(self):
+        """The start point in use: the one taken from the GPS, else the course's default."""
+        if self.measured_home:
+            self.home = self.measured_home
+        else:
+            self.home = dict(self.course["start"], set_at=None, default=True)
 
     def _load_home(self):
         h = self.store.load("home.json", None)
@@ -224,14 +233,20 @@ class Engine:
             self.home_samples.append(raw or fx)
             if len(self.home_samples) >= HOME_SAMPLES:
                 s = self.home_samples
-                self.home = {
+                self.measured_home = {
                     "lat": sum(f.lat for f in s) / len(s),
                     "lon": sum(f.lon for f in s) / len(s),
                     "alt": sum(f.alt for f in s) / len(s),
                     "set_at": time.time(),
                 }
                 self.home_samples = None
-                self.store.save("home.json", self.home)
+                self._home_changed()
+                kind = self.source.kind if self.source else "none"
+                if kind in ("sim", "replay"):
+                    # only for this simulation or replay: never reused for a real flight
+                    self.measured_home["from"] = kind
+                else:
+                    self.store.save("home.json", self.home)
                 self._event("home", f"Start point set (altitude {self.home['alt']:.1f} m)")
 
         e, n = nav.to_local(*self.origin, fx.lat, fx.lon)
@@ -247,6 +262,7 @@ class Engine:
             row["boundary"] = f"{self.boundary_value:.3f}"
         else:
             self.boundary_value = None
+        self.height_above_start = u
 
         self.steer = None
         if u is None:
@@ -259,18 +275,19 @@ class Engine:
         self.prev_point = (e, n, u, fx.received)
 
         rh, rv = self.course["radius_h"], self.course["radius_v"]
+        circle = self.course["circle_only"]
         # A waypoint completes on entering its bubble, but the aircraft usually gets
         # closer still; keep its closest approach updating until it leaves the bubble.
         if self.leaving is not None:
             entry = self.run["waypoints"][self.leaving]
-            ap = nav.segment_approach(p0, p1, self.wp_local[self.leaving], rh, rv)
+            ap = nav.segment_approach(p0, p1, self.wp_local[self.leaving], rh, rv, circle)
             self._update_closest(entry, ap)
             if ap.bubble > 1.0 or entry["status"] != "done":
                 self.leaving = None
                 self._save_run()
         i = self.active_index()
         if i is not None:
-            ap = nav.segment_approach(p0, p1, self.wp_local[i], rh, rv)
+            ap = nav.segment_approach(p0, p1, self.wp_local[i], rh, rv, circle)
             entry = self.run["waypoints"][i]
             self._update_closest(entry, ap)
             if ap.bubble <= 1.0:
@@ -287,8 +304,16 @@ class Engine:
         i = self.active_index()
         if i is not None:
             self.steer = nav.steering(p1, self.wp_local[i], math.degrees(fx.course), fx.speed,
-                                      radius_v=rv, min_speed=self.settings["min_speed"])
-            row.update(active_wp=i + 1, distance_to_wp=f"{self.steer.distance_3d:.2f}")
+                                      radius_v=rv, min_speed=self.settings["min_speed"], circle=circle)
+            d = self.steer.distance_h if circle else self.steer.distance_3d
+            row.update(active_wp=i + 1, distance_to_wp=f"{d:.2f}")
+
+    def _ceiling(self) -> dict | None:
+        b = self.course["boundary"]
+        if not b["enabled"] or self.height_above_start is None:
+            return None
+        h, c = self.height_above_start, b["ceiling_m"]
+        return {"height": h, "limit": c, "status": nav.ceiling_status(h, c)}
 
     @staticmethod
     def _update_closest(entry: dict, ap: nav.Approach):
@@ -297,20 +322,35 @@ class Engine:
                                 "vertical": ap.vertical, "at": time.time()}
 
     # ================================================================ user actions
-    def set_course(self, course: dict):
+    def set_course(self, course: dict, reset_start: bool = False):
+        """``reset_start``: use the course's start point even if it did not change
+        (Reset to default), dropping one taken with Set start here."""
         course = validate_course(course)
         with self.lock:
             old = {tuple(e["key"]): e for e in self.run["waypoints"]}
+            new_start = reset_start or course["start"] != self.course["start"]
             self.course = course
             self.store.save("course.json", course)
             self._course_changed()
             self._smoothing_changed()   # the local frame may have moved
+            if new_start:
+                # a changed (or reset) default start point replaces one taken from the GPS
+                self.measured_home = None
+                try:
+                    (self.store.root / "home.json").unlink()
+                except FileNotFoundError:
+                    pass
+            self._home_changed()
             # keep progress of waypoints that did not move
             self.run["waypoints"] = [old.get(_wp_key(w)) or self._blank_entry(w) for w in course["waypoints"]]
             self.prev_point = None
             self.leaving = None
             self._save_run()
             self._event("course", f"Course saved: {course['name']} ({len(course['waypoints'])} waypoints)")
+            if new_start:
+                st = course["start"]
+                self._event("home", f"Start point: course default ({st['lat']:.6f}, {st['lon']:.6f}, "
+                                    f"ground {st['alt']:.1f} m)")
         self.publish()
 
     def mark(self, index: int, status: str):
@@ -412,6 +452,11 @@ class Engine:
             self.local = None
             self.steer = None
             self.prev_point = None
+            self.boundary_value = None
+            self.height_above_start = None
+            if self.measured_home and self.measured_home.get("from") in ("sim", "replay"):
+                self.measured_home = self._load_home()   # back to the saved or default start point
+                self._home_changed()
             self.recv_times.clear()
             self.packet_times.clear()
             self.source_started = None
@@ -486,6 +531,7 @@ class Engine:
                 "local": self.local,
                 "home": {
                     "set": self.home is not None and self.home_samples is None,
+                    "default": self.measured_home is None,
                     "setting": self.home_samples is not None,
                     "samples": len(self.home_samples) if self.home_samples is not None else 0,
                     "needed": HOME_SAMPLES,
@@ -497,6 +543,7 @@ class Engine:
                     "value": self.boundary_value,
                     "status": nav.boundary_status(self.boundary_value, self.course["boundary"]["warn_at"]),
                 },
+                "ceiling": self._ceiling(),
                 "active": i,
                 "steer": None if s is None else s.__dict__,
                 "course": self.course,

@@ -156,6 +156,7 @@ function renderStatus() {
   else setChip("chip-radio", `${cap(src)} receiving · ${rd.rate != null ? rd.rate.toFixed(1) : "…"} msg/s`, "good");
   const h = S.home;
   if (h.setting) setChip("chip-home", `Setting start point ${h.samples}/${h.needed}…`, "warn");
+  else if (h.set && h.default) setChip("chip-home", "Start point: course default", "warn");
   else if (h.set) setChip("chip-home", `Start point set ${new Date(h.set_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`, "good");
   else setChip("chip-home", "No start point", "warn");
 
@@ -192,6 +193,9 @@ function renderStatus() {
   const old = stale ? " (last known position)" : "";
   if (bd && bd.status === "out") banners.push(["bad", `OUT OF BOUNDS — RETURN NOW${old}`]);
   else if (bd && bd.status === "warn") banners.push(["warn", `Close to boundary — ready the pilot${old}`]);
+  const cl = S.ceiling;
+  if (cl && cl.status === "out") banners.push(["bad", `ABOVE THE ${ceilText(cl.limit)} CEILING — DESCEND NOW${old}`]);
+  else if (cl && cl.status === "warn") banners.push(["warn", `Close to the ${ceilText(cl.limit)} ceiling (${cl.height.toFixed(0)} m) — ready the pilot${old}`]);
   if (h.setting) banners.push(["warn", `Setting start point — hold still (${h.samples}/${h.needed})`]);
   // update in place, so a ticking "N s" does not restart the pulse animation
   const box = $("banners");
@@ -202,6 +206,14 @@ function renderStatus() {
     if (el.textContent !== text) el.textContent = text;
   });
   $("guide").classList.toggle("stale", stale);
+}
+
+const FT = 0.3048;
+const FAA_CEILING_M = 121.92;   // 400 ft, 14 CFR 107.51
+// "400 ft" for the FAA value, otherwise metres with feet
+function ceilText(m) {
+  const ft = m / FT;
+  return Math.abs(ft - Math.round(ft)) < 0.05 && Math.round(ft) % 50 === 0 ? `${Math.round(ft)} ft` : `${m.toFixed(0)} m (${ft.toFixed(0)} ft)`;
 }
 
 const RADIO_STALE = 2.0;   // s without any message before the link counts as down
@@ -255,12 +267,15 @@ function renderGuide() {
   const turn = $("turn-text"), sub = $("turn-sub"), vert = $("turn-vert");
   $("dial-north").classList.remove("show");
   // UP / DOWN line above LEFT / RIGHT, so the copilot calls both ("up and left")
-  if (st) {
+  // (circle-only courses: height does not count, so no up/down line at all)
+  const circle = !!S.course.circle_only;
+  if (circle) { vert.textContent = ""; vert.className = "turn-vert hidden"; }
+  else if (st) {
     const v = st.vertical;
     vert.textContent = v === "CLIMB" ? "↑ UP &" : v === "DESCEND" ? "↓ DOWN &" : "LEVEL";
     vert.className = "turn-vert" + (v === "HOLD" ? " hold" : "");
   } else { vert.textContent = "—"; vert.className = "turn-vert blank"; }
-  const vsub = st && st.vertical !== "HOLD" ? `${st.vertical === "CLIMB" ? "Climb" : "Descend"} ${Math.abs(st.climb).toFixed(1)} m · ` : "";
+  const vsub = st && st.vertical && st.vertical !== "HOLD" ? `${st.vertical === "CLIMB" ? "Climb" : "Descend"} ${Math.abs(st.climb).toFixed(1)} m · ` : "";
   if (!st) {
     turn.className = "turn-text";
     turn.textContent = i == null ? "—" : !g || !g.fix ? "NO GPS" : !S.home.set ? "NO START" : "—";
@@ -283,11 +298,18 @@ function renderGuide() {
   // tiles
   if (st) {
     $("t-dist").textContent = fmtM(st.distance_h);
-    $("t-dist-sub").textContent = `3-D ${fmtM(st.distance_3d)}` + (st.time_to_go != null ? ` · ${st.time_to_go.toFixed(0)} s to go` : "");
+    const ttg = st.time_to_go != null ? `${st.time_to_go.toFixed(0)} s to go` : "";
+    $("t-dist-sub").textContent = circle ? ttg : `3-D ${fmtM(st.distance_3d)}` + (ttg ? " · " + ttg : "");
     const v = st.vertical;
-    $("t-alt").textContent = v === "HOLD" ? "HOLD" : `${v === "CLIMB" ? "↑" : "↓"} ${Math.abs(st.climb).toFixed(1)} m`;
-    $("tile-alt").classList.toggle("good", v === "HOLD");
-    $("t-alt-sub").textContent = `${v === "HOLD" ? "on target" : v.toLowerCase()} · now ${S.local.u.toFixed(1)} m, target ${wps[i].alt.toFixed(1)} m`;
+    if (circle) {   // height for information only
+      $("t-alt").textContent = `${S.local.u.toFixed(1)} m`;
+      $("tile-alt").classList.remove("good");
+      $("t-alt-sub").textContent = `any height counts · plan ${wps[i].alt.toFixed(1)} m`;
+    } else {
+      $("t-alt").textContent = v === "HOLD" ? "HOLD" : `${v === "CLIMB" ? "↑" : "↓"} ${Math.abs(st.climb).toFixed(1)} m`;
+      $("tile-alt").classList.toggle("good", v === "HOLD");
+      $("t-alt-sub").textContent = `${v === "HOLD" ? "on target" : v.toLowerCase()} · now ${S.local.u.toFixed(1)} m, target ${wps[i].alt.toFixed(1)} m`;
+    }
   } else {
     ["t-dist", "t-alt"].forEach((id) => ($(id).textContent = "—"));
     ["t-dist-sub", "t-alt-sub"].forEach((id) => ($(id).textContent = ""));
@@ -299,11 +321,11 @@ function renderGuide() {
 
   const parts = [];
   if (g && g.fix) parts.push(`Speed <b>${g.speed.toFixed(1)} m/s</b>`, `Track <b>${g.course.toFixed(0)}°</b>`);
-  if (S.local && S.local.u != null) parts.push(`Height above start <b>${S.local.u.toFixed(1)} m</b>`);
+  if (S.local && S.local.u != null) parts.push(`Height above start <b>${S.local.u.toFixed(1)} m</b>` + (S.ceiling ? ` (ceiling ${ceilText(S.ceiling.limit)})` : ""));
   if (S.boundary) parts.push(`Boundary <b>${{ ok: "inside", warn: "near edge", out: "OUTSIDE" }[S.boundary.status]}</b>`);
   $("small-row").innerHTML = parts.map((p) => `<span>${p}</span>`).join("");
   const sameRadii = S.course.radius_h === S.course.radius_v;
-  $("bubble-note").textContent = sameRadii ? `Bubble: ${S.course.radius_h} m sphere` : `Bubble: ${S.course.radius_h} m radius, ±${S.course.radius_v} m height`;
+  $("bubble-note").textContent = circle ? `Bubble: ${S.course.radius_h} m circle, any height` : sameRadii ? `Bubble: ${S.course.radius_h} m sphere` : `Bubble: ${S.course.radius_h} m radius, ±${S.course.radius_v} m height`;
 }
 
 function renderTable() {
@@ -553,7 +575,9 @@ $("btn-exit").onclick = async () => {
 
 // ------------------------------------------------------------------ course dialog
 let draft = null;
+let resetStart = false;   // Reset to default was clicked: Save replaces a start point taken from the GPS
 function openCourse() {
+  resetStart = false;
   draft = JSON.parse(JSON.stringify(S.course));
   fillCourseForm();
   $("c-error").textContent = "";
@@ -563,11 +587,16 @@ function fillCourseForm() {
   $("c-name").value = draft.name;
   $("c-rh").value = draft.radius_h;
   $("c-rv").value = draft.radius_v;
+  $("c-circle").checked = !!draft.circle_only;
+  $("c-rv").disabled = $("c-circle").checked;
+  $("st-lat").value = draft.start.lat; $("st-lon").value = draft.start.lon; $("st-alt").value = draft.start.alt;
   const b = draft.boundary;
   $("b-on").checked = b.enabled;
   $("b-lat").value = b.center_lat; $("b-lon").value = b.center_lon;
   $("b-se").value = b.semi_east; $("b-sn").value = b.semi_north;
   $("b-rot").value = b.rotation_deg; $("b-warn").value = b.warn_at;
+  $("b-ceil").value = b.ceiling_m != null ? b.ceiling_m : FAA_CEILING_M;
+  showCeilFt();
   $("f-on").checked = S.settings.flash_on_reach !== false;
   $("f-secs").value = S.settings.flash_seconds || 1.6;
   $("f-secs").disabled = !$("f-on").checked;
@@ -588,11 +617,14 @@ function readCourseForm() {
   draft.name = $("c-name").value;
   draft.radius_h = $("c-rh").value;
   draft.radius_v = $("c-rv").value;
+  draft.circle_only = $("c-circle").checked;
+  draft.start = { lat: $("st-lat").value, lon: $("st-lon").value, alt: $("st-alt").value };
   Object.assign(draft.boundary, {
     enabled: $("b-on").checked,
     center_lat: $("b-lat").value, center_lon: $("b-lon").value,
     semi_east: $("b-se").value, semi_north: $("b-sn").value,
     rotation_deg: $("b-rot").value, warn_at: $("b-warn").value,
+    ceiling_m: $("b-ceil").value,
   });
 }
 $("c-rows").addEventListener("input", (ev) => {
@@ -648,12 +680,35 @@ $("c-save").onclick = async () => {
   readCourseForm();
   try {
     await api("POST", "/api/settings", { flash_on_reach: $("f-on").checked, flash_seconds: $("f-secs").value });
-    await api("PUT", "/api/course", draft);
+    await api("PUT", "/api/course", Object.assign({}, draft, resetStart ? { reset_start: true } : {}));
     $("dlg-course").close();
   }
   catch (e) { $("c-error").textContent = e.message; }
 };
 $("btn-course").onclick = openCourse;
+$("c-circle").onchange = () => { $("c-rv").disabled = $("c-circle").checked; };
+function showCeilFt() {
+  const m = parseFloat($("b-ceil").value);
+  $("b-ceil-ft").textContent = m > 0 ? `= ${(m / FT).toFixed(0)} ft` : "";
+}
+$("b-ceil").oninput = showCeilFt;
+$("st-here").onclick = async () => {
+  try {
+    const st = await api("GET", "/api/home");
+    $("st-lat").value = st.lat; $("st-lon").value = st.lon; $("st-alt").value = st.alt;
+  } catch (e) { $("c-error").textContent = e.message; }
+};
+$("b-ceil-faa").onclick = () => { $("b-ceil").value = FAA_CEILING_M; showCeilFt(); };
+$("c-reset").onclick = async () => {
+  try {
+    const d = await api("GET", "/api/course/default");
+    draft.waypoints = d.waypoints;
+    renderCourseRows();
+    $("st-lat").value = d.start.lat; $("st-lon").value = d.start.lon; $("st-alt").value = d.start.alt;
+    resetStart = true;
+    $("c-error").textContent = "Default waypoints and start point loaded. Click Save to use them, or Cancel to keep the old ones.";
+  } catch (e) { $("c-error").textContent = e.message; }
+};
 $("f-on").onchange = () => { $("f-secs").disabled = !$("f-on").checked; };
 
 // ------------------------------------------------------------------ source dialog

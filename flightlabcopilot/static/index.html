@@ -95,6 +95,9 @@
       <label title="Horizontal radius of the bubble around each waypoint">Bubble radius (m) <input id="c-rh" type="number" step="0.1" min="0.1"></label>
       <label title="Vertical half-height of the bubble. Equal to the radius makes a sphere. GPS altitude is noisier than position, so a larger value is reasonable.">Bubble half-height (m) <input id="c-rv" type="number" step="0.1" min="0.1"></label>
     </div>
+    <div class="row">
+      <label class="check" title="A waypoint is reached by flying into the circle around its latitude and longitude, at any height. The screen gives only left/right directions; the waypoint altitude is shown for reference."><input type="checkbox" id="c-circle"> Circle only: reach waypoints at any height (left/right directions only, no up/down)</label>
+    </div>
     <p class="muted">Latitude and longitude in decimal degrees (west and south negative). Altitude is the height above the start point, in metres.</p>
     <table class="edit-table">
       <thead><tr><th>#</th><th>Name</th><th>Latitude</th><th>Longitude</th><th>Alt (m)</th><th></th></tr></thead>
@@ -103,6 +106,7 @@
     <div class="row">
       <button type="button" id="c-add">Add waypoint</button>
       <button type="button" id="c-add-here" title="Add a waypoint at the current GPS position">Add at current position</button>
+      <button type="button" id="c-reset" title="Replace the table and the start point with the app's defaults. Nothing changes until you click Save.">Reset to default waypoints</button>
       <details class="paste">
         <summary>Paste many</summary>
         <p class="muted">One waypoint per line: <code>lat, lon, alt</code> or <code>name, lat, lon, alt</code>. Replaces the table.</p>
@@ -110,6 +114,16 @@
         <button type="button" id="c-paste-apply">Use these</button>
       </details>
     </div>
+    <fieldset>
+      <legend>Default start point</legend>
+      <p class="muted">Waypoint altitudes and the ceiling are heights above the start point. This one is used until <b>Set start here</b> takes the start point from the GPS (more accurate: GPS altitude drifts by several metres from day to day). Changing it here, or resetting, replaces a start point taken from the GPS.</p>
+      <div class="row">
+        <label>Latitude <input id="st-lat" type="number" step="any"></label>
+        <label>Longitude <input id="st-lon" type="number" step="any"></label>
+        <label title="The GPS altitude of the ground at the start point, in metres">Ground GPS altitude (m) <input id="st-alt" type="number" step="any" style="width:8em"></label>
+        <button type="button" id="st-here" title="Use the start point in use now (for example one taken with Set start here)">Use current start point</button>
+      </div>
+    </fieldset>
     <fieldset>
       <legend><label><input type="checkbox" id="b-on"> Flying-field boundary (out-of-bounds warning)</label></legend>
       <div class="row">
@@ -119,6 +133,11 @@
         <label title="gpslog.py bdy_R[1]">Semi-axis 2 (m) <input id="b-sn" type="number" step="any"></label>
         <label title="gpslog.py bdy_theta, in degrees">Rotation (deg) <input id="b-rot" type="number" step="any"></label>
         <label title="Warn once the ellipse value passes this (gpslog.py uses 0.7)">Warn at <input id="b-warn" type="number" step="0.05" min="0" max="1"></label>
+      </div>
+      <div class="row">
+        <label title="Maximum height above the start point. The FAA limit for small unmanned aircraft is 400 ft (121.92 m) above ground level (14 CFR 107.51). Warns at 90 % of it.">Ceiling (m above start) <input id="b-ceil" type="number" step="any" min="1" style="width:8em"></label>
+        <span id="b-ceil-ft" class="muted"></span>
+        <button type="button" id="b-ceil-faa" title="Set the ceiling to the FAA limit for small unmanned aircraft">FAA 400 ft</button>
       </div>
     </fieldset>
     <fieldset>

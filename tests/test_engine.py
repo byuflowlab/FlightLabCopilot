@@ -13,9 +13,9 @@ LAT0, LON0 = 40.2672305, -111.635524
 GROUND = 1400.0
 
 
-def make_engine(tmp_path, waypoints):
+def make_engine(tmp_path, waypoints, **course_opts):
     eng = Engine(Store(tmp_path))
-    course = dict(DEFAULT_COURSE, waypoints=waypoints)
+    course = dict(DEFAULT_COURSE, waypoints=waypoints, **course_opts)
     eng.set_course(course)
     eng.home_samples = []
     return eng
@@ -50,7 +50,7 @@ def test_home_then_auto_complete_between_fixes(tmp_path):
 
 
 def test_altitude_miss_is_not_complete(tmp_path):
-    eng = make_engine(tmp_path, [wp(0, 100, 20)])
+    eng = make_engine(tmp_path, [wp(0, 100, 20)], circle_only=False)
     t = time.time()
     for k in range(HOME_SAMPLES):
         feed(eng, 0, 0, 0, t + 0.2 * k, speed=0)
@@ -61,6 +61,99 @@ def test_altitude_miss_is_not_complete(tmp_path):
     assert e["status"] == "pending"
     assert e["closest"]["vertical"] == pytest.approx(6.0)
     assert e["closest"]["horizontal"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_circle_only_ignores_height(tmp_path):
+    assert DEFAULT_COURSE["circle_only"] is True   # the default
+    eng = make_engine(tmp_path, [wp(0, 100, 20), wp(100, 100, 20)])
+    t = time.time()
+    for k in range(HOME_SAMPLES):
+        feed(eng, 0, 0, 0, t + 0.2 * k, speed=0)
+    t += 5
+    for k, n in enumerate([94, 97, 100.5]):
+        feed(eng, 1.0, n, 40.0, t + 0.2 * k)   # 20 m too high, 1 m to the side
+    e = eng.run["waypoints"][0]
+    assert e["status"] == "done"
+    assert e["closest"]["distance"] == pytest.approx(1.0, abs=0.01)   # horizontal only
+    assert e["closest"]["vertical"] == pytest.approx(20.0)
+    assert eng.steer.vertical == ""        # no up/down call
+    eng.shutdown()
+
+
+def test_ceiling_warns_and_alerts(tmp_path):
+    assert DEFAULT_COURSE["boundary"]["ceiling_m"] == pytest.approx(400 * 0.3048)
+    eng = make_engine(tmp_path, [wp(0, 100, 20)])
+    t = time.time()
+    for k in range(HOME_SAMPLES):
+        feed(eng, 0, 0, 0, t + 0.2 * k, speed=0)
+    feed(eng, 0, 10, 50.0, t + 5)
+    assert eng.snapshot()["ceiling"]["status"] == "ok"
+    feed(eng, 0, 12, 115.0, t + 5.2)
+    assert eng.snapshot()["ceiling"]["status"] == "warn"
+    feed(eng, 0, 14, 125.0, t + 5.4)
+    assert eng.snapshot()["ceiling"]["status"] == "out"
+    with pytest.raises(ValueError, match="ceiling"):
+        validate_course(dict(DEFAULT_COURSE, boundary=dict(DEFAULT_COURSE["boundary"], ceiling_m=0)))
+    eng.shutdown()
+
+
+def test_old_course_file_gets_circle_and_ceiling_defaults(tmp_path):
+    import json
+    old = {k: v for k, v in DEFAULT_COURSE.items() if k != "circle_only"}
+    old["boundary"] = {k: v for k, v in DEFAULT_COURSE["boundary"].items() if k != "ceiling_m"}
+    (tmp_path / "course.json").write_text(json.dumps(old))
+    c = Store(tmp_path).course()
+    assert c["circle_only"] is True and c["boundary"]["ceiling_m"] == pytest.approx(121.92)
+
+
+def test_default_start_point_until_set_from_gps(tmp_path):
+    st = DEFAULT_COURSE["start"]
+    assert (st["lat"], st["lon"], st["alt"]) == (40.26798432216462, -111.63456331014252, 1508.0)
+    eng = Engine(Store(tmp_path))
+    assert eng.home["alt"] == 1508.0 and eng.snapshot()["home"]["default"]
+    assert eng.home_samples is None          # no automatic averaging: the default is used
+    feed(eng, 0, 0, 10.0, time.time(), speed=0)
+    assert eng.local["u"] == pytest.approx(GROUND + 10.0 - 1508.0)
+    # Set start here replaces it, and survives a restart
+    eng.set_home_here()
+    t = time.time()
+    for k in range(HOME_SAMPLES):
+        feed(eng, 0, 0, 0, t + 0.2 * k, speed=0)
+    assert eng.home["alt"] == pytest.approx(GROUND) and not eng.snapshot()["home"]["default"]
+    eng.shutdown()
+    eng = Engine(Store(tmp_path))
+    assert eng.home["alt"] == pytest.approx(GROUND)
+    # saving the course without touching the start point keeps it ...
+    eng.set_course(dict(eng.course, name="renamed"))
+    assert eng.home["alt"] == pytest.approx(GROUND)
+    # ... changing (or resetting) the course's start point replaces it
+    eng.set_course(dict(eng.course, start=dict(st, alt=1500.0)))
+    assert eng.home["alt"] == 1500.0 and eng.snapshot()["home"]["default"]
+    assert not (tmp_path / "home.json").exists()
+    eng.set_course(dict(eng.course, start=st))
+    assert eng.home["alt"] == 1508.0
+    # Reset to default replaces a GPS start point even though the course start did not change
+    eng.set_home_here()
+    for k in range(HOME_SAMPLES):
+        feed(eng, 0, 0, 0, t + 10 + 0.2 * k, speed=0)
+    assert eng.home["alt"] == pytest.approx(GROUND)
+    eng.set_course(dict(eng.course), reset_start=True)
+    assert eng.home["alt"] == 1508.0 and not (tmp_path / "home.json").exists()
+    eng.shutdown()
+
+
+def test_simulator_start_point_is_not_kept_for_real_flights(tmp_path):
+    eng = Engine(Store(tmp_path))
+    eng.set_source("sim")
+    for _ in range(200):
+        if not eng.snapshot()["home"]["default"]:
+            break
+        time.sleep(0.05)
+    assert eng.home["alt"] != 1508.0 and eng.home.get("from") == "sim"
+    assert not (tmp_path / "home.json").exists()
+    eng.set_source("none")
+    assert eng.home["alt"] == 1508.0
+    eng.shutdown()
 
 
 def test_manual_override_and_persistence(tmp_path):

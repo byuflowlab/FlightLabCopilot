@@ -4,7 +4,8 @@ Everything lives in one data folder (``--data-dir``, default below):
 
 - ``course.json``   waypoints, bubble size and flying-field boundary
 - ``run.json``      progress through the course (completions, closest approaches)
-- ``home.json``     the start point that altitudes are measured from
+- ``home.json``     the start point last taken from the GPS ("Set start here");
+                    without one, the course's default start point is used
 - ``settings.json`` GPS source, map background and display options
 - ``map/``          background picture or downloaded imagery
 - ``logs/``         one CSV per session, every fix plus events
@@ -30,14 +31,22 @@ def default_data_dir() -> Path:
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / APP
 
 
-# Boundary and example waypoints are the ones in gpslog.py (byuflowlab/415gps).
+FAA_CEILING_M = 121.92   # 400 ft
+
+# Boundary from gpslog.py (byuflowlab/415gps). Waypoints are wp1-wp3 of the course
+# plotting script plotflight.m (wp2 and wp3 are gpslog.py's wp_start and wp_finish).
 DEFAULT_COURSE = {
     "name": "Example course",
     "radius_h": 2.5,   # m, horizontal bubble radius
     "radius_v": 2.5,   # m, vertical bubble half-height (equal to radius_h: a sphere)
+    # Default start point, which altitudes are measured from until "Set start here" takes
+    # one from the GPS. alt is the GPS altitude of the ground there (m).
+    "start": {"lat": 40.26798432216462, "lon": -111.63456331014252, "alt": 1508.0},
+    "circle_only": True,   # reach a waypoint by entering its lat-long circle at any height; no up/down calls
     "waypoints": [
-        {"name": "Start", "lat": 40.267641059243935, "lon": -111.63587333726502, "alt": 15.0},
-        {"name": "Finish", "lat": 40.26678857, "lon": -111.63552403, "alt": 15.0},
+        {"name": "WP 1", "lat": 40.26702297859316, "lon": -111.63508476781465, "alt": 10.0},
+        {"name": "WP 2", "lat": 40.267641059243935, "lon": -111.63587333726502, "alt": 10.0},
+        {"name": "WP 3", "lat": 40.26678857, "lon": -111.63552403, "alt": 10.0},
     ],
     "boundary": {
         "enabled": True,
@@ -47,6 +56,9 @@ DEFAULT_COURSE = {
         "semi_north": 127.49653449395105,
         "rotation_deg": -15.0,
         "warn_at": 0.7,
+        # FAA small-UAS limit, 14 CFR 107.51(b) (and 49 USC 44809 for recreational flights):
+        # 400 ft above ground level. Measured as height above the start point.
+        "ceiling_m": FAA_CEILING_M,
     },
 }
 
@@ -153,6 +165,15 @@ def validate_course(c: dict) -> dict:
             "alt": _num(w.get("alt", 0.0), f"{label} altitude"),
         })
     out["waypoints"] = wps
+    out["circle_only"] = bool(c.get("circle_only"))
+    st = c["start"]
+    out["start"] = {
+        "lat": _num(st.get("lat"), "start point latitude"),
+        "lon": _num(st.get("lon"), "start point longitude"),
+        "alt": _num(st.get("alt"), "start point ground altitude"),
+    }
+    if not -90 <= out["start"]["lat"] <= 90 or not -180 <= out["start"]["lon"] <= 180:
+        raise ValueError("start point: latitude or longitude out of range")
     b = c["boundary"]
     out["boundary"] = {
         "enabled": bool(b.get("enabled")),
@@ -162,7 +183,10 @@ def validate_course(c: dict) -> dict:
         "semi_north": _num(b["semi_north"], "boundary north semi-axis"),
         "rotation_deg": _num(b["rotation_deg"], "boundary rotation"),
         "warn_at": _num(b.get("warn_at", 0.7), "boundary warning level"),
+        "ceiling_m": _num(b.get("ceiling_m", FAA_CEILING_M), "ceiling"),
     }
+    if out["boundary"]["ceiling_m"] <= 0:
+        raise ValueError("ceiling must be positive")
     if out["boundary"]["semi_east"] <= 0 or out["boundary"]["semi_north"] <= 0:
         raise ValueError("boundary semi-axes must be positive")
     return out
