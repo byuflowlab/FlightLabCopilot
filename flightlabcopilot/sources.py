@@ -186,22 +186,25 @@ class ReplaySource(Source):
 # ---------------------------------------------------------------- simulator
 
 class SimSource(Source):
-    """A small aircraft that sits on the ground for a few seconds, takes off and
-    flies at the active waypoint, with wind and GPS-like noise. For trying the
-    app and training without hardware."""
+    """A small aircraft that sits on the ground for a few seconds pointing at the
+    first waypoint, takes off towards it and flies at the active waypoint, then
+    circles the last one when the course is finished, with wind and GPS-like
+    noise. For trying the app and training without hardware."""
 
     kind = "sim"
     RATE = 5.0           # Hz, as the real GPS
     AIRSPEED = 14.0      # m/s
     TURN_RATE = 35.0     # deg/s
     CLIMB_RATE = 3.0     # m/s
+    ORBIT_RADIUS = 40.0  # m, circle around the last waypoint once the course is done
     WIND = (2.5, 1.0)    # m/s toward east, north
     GROUND_ALT = 1400.0  # m
 
     def __init__(self, on_fix, on_status, start_lat: float, start_lon: float, target, seed: int | None = None):
-        """``target()`` returns ``(waypoint, start_alt)``: the active waypoint as
-        (lat, lon, height above start), or None when the course is finished, and the
-        GPS altitude of the app's start point, or None if it has none yet."""
+        """``target()`` returns ``(waypoint, start_alt, finished)``: the active
+        waypoint as (lat, lon, height above start), or the last one with ``finished``
+        True (to circle it), or None if there are no waypoints; and the GPS altitude
+        of the app's start point, or None if it has none yet."""
         super().__init__(on_fix, on_status)
         self.lat0, self.lon0 = start_lat, start_lon
         self.target = target
@@ -223,14 +226,22 @@ class SimSource(Source):
         next_t = time.time()
         while not self.stop_event.is_set():
             airborne = t > 3.0
+            tgt, start_alt, finished = self.target()
+            if tgt is None:
+                ce = cn = 0.0               # no waypoints: circle the take-off point
+                tgt = (None, None, 20.0)
+            else:
+                ce, cn = nav.to_local(self.lat0, self.lon0, tgt[0], tgt[1])
+            if finished:
+                # aim at a point a little further round the circle, which flies an orbit
+                ang = math.atan2(e - ce, n - cn) + 0.6
+                te, tn = ce + self.ORBIT_RADIUS * math.sin(ang), cn + self.ORBIT_RADIUS * math.cos(ang)
+            else:
+                te, tn = ce, cn
+            if not airborne:
+                # lined up on the ground, so it takes off towards the waypoint
+                heading = math.degrees(math.atan2(te - e, tn - n))
             if airborne:
-                tgt, start_alt = self.target()
-                if tgt is None:
-                    # course finished: circle 60 m around the start point
-                    ang = math.atan2(e, n) + 0.6
-                    te, tn, tgt = 60 * math.sin(ang), 60 * math.cos(ang), (None, None, 20.0)
-                else:
-                    te, tn = nav.to_local(self.lat0, self.lon0, tgt[0], tgt[1])
                 # crude wind correction: point the ground track, not the nose
                 want_track = math.degrees(math.atan2(te - e, tn - n))
                 wx, wy = self.WIND

@@ -172,17 +172,21 @@ class Engine:
         return None
 
     def target_for_sim(self):
-        """What the simulator flies at: the active waypoint (None when the course is
-        finished) and the start point's GPS altitude (None until one is set), so the
-        simulator holds heights above *this app's* start point, as a pilot following
-        the screen would, even after the start point is moved."""
+        """What the simulator flies at: ``(waypoint, start_alt, finished)``.
+
+        ``waypoint`` is the active one as (lat, lon, height), or the last one once the
+        course is finished (``finished`` True; the simulator then circles it), or None
+        when there are no waypoints. ``start_alt`` is the start point's GPS altitude
+        (None until one is set), so the simulator holds heights above *this app's*
+        start point, as a pilot following the screen would, even after it is moved."""
         with self.lock:
             start_alt = self.home["alt"] if self.home else None
+            wps = self.course["waypoints"]
+            if not wps:
+                return None, start_alt, True
             i = self.active_index()
-            if i is None:
-                return None, start_alt
-            w = self.course["waypoints"][i]
-            return (w["lat"], w["lon"], w["alt"]), start_alt
+            w = wps[-1] if i is None else wps[i]
+            return (w["lat"], w["lon"], w["alt"]), start_alt, i is None
 
     # ================================================================ events
     def _event(self, kind: str, text: str, **extra):

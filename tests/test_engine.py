@@ -280,6 +280,36 @@ def test_radio_messages_counted_without_a_position(tmp_path):
     assert eng.snapshot()["radio"] == {"last": None, "rate": None, "count": 0}
 
 
+def test_simulator_launches_towards_first_waypoint_and_circles_the_last(tmp_path):
+    from flightlabcopilot.sources import SimSource
+    eng = make_engine(tmp_path, [wp(-60, 80, 10), wp(80, 40, 10)])   # first one to the north-west
+    for done in (False, True):
+        if done:
+            eng.mark(0, "done")
+            eng.mark(1, "done")
+        fixes = []
+        sim = SimSource(None, lambda s: None, LAT0, LON0, eng.target_for_sim, seed=2)
+
+        def collect(fx, fixes=fixes, sim=sim):
+            fixes.append(fx)
+            if len(fixes) == (25 if not done else 600):
+                sim.stop()
+        sim.on_fix = collect
+        sim.stop_event.wait = lambda timeout=None, sim=sim: sim.stop_event.is_set()
+        sim.start()
+        sim.join(10)
+        if not done:
+            # 2 s after take-off it is heading north-west, towards the first waypoint
+            e, n = nav.to_local(LAT0, LON0, fixes[-1].lat, fixes[-1].lon)
+            assert math.degrees(math.atan2(e, n)) == pytest.approx(math.degrees(math.atan2(-60, 80)), abs=20)
+        else:
+            # course finished: after a while it stays on a circle around the last waypoint
+            d = [math.hypot(*(a - b for a, b in zip(nav.to_local(LAT0, LON0, f.lat, f.lon), (80, 40))))
+                 for f in fixes[-200:]]
+            assert 25 < min(d) and max(d) < 60
+    eng.shutdown()
+
+
 def test_simulator_reports_message_rate(tmp_path):
     eng = make_engine(tmp_path, [wp(0, 100, 20)])
     eng.set_source("sim")

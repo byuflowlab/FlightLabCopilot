@@ -27,7 +27,7 @@ A browser tab opens at `http://127.0.0.1:5160/`. Keep the terminal open while yo
 
 ## Try it without hardware
 
-Click **GPS source** and then **Start simulator**. A simulated aircraft sits on the ground for 3 s (long enough to set the start point), takes off and flies the course, with wind and GPS-like noise. This is the easiest way to learn the screen or to check a new course before flying it.
+Click **GPS source** and then **Start simulator**. A simulated aircraft sits on the ground for 3 s (long enough to set the start point) pointing at the first waypoint, takes off towards it and flies the course, then circles the last waypoint (40 m radius) once the course is finished. It flies with wind and GPS-like noise. This is the easiest way to learn the screen or to check a new course before flying it.
 
 You can also replay a recorded flight: **GPS source → Replay a recorded flight** accepts a CSV written by `gpslog.py` or one of this app's own logs, at 1× to 10× speed.
 
